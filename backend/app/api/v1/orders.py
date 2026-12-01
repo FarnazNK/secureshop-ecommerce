@@ -105,6 +105,9 @@ async def create_order(
 ) -> CreateOrderResponse:
     settings = get_settings()
 
+    # Serialize checkout with cart mutations and concurrent idempotency replays.
+    await db.execute(select(User.id).where(User.id == user.id).with_for_update())
+
     # A retry or double-click with the same key gets the first order back.
     if idempotency_key:
         existing = await _order_for_idempotency_key(db, user.id, idempotency_key)
@@ -131,7 +134,8 @@ async def create_order(
                 detail=f"insufficient stock for {item.product.name}",
             )
 
-    subtotal = cart.subtotal
+    # Reprice from the current catalog, never a stale cart snapshot.
+    subtotal = sum((item.product.price * item.quantity for item in cart.items), Decimal("0.00"))
     tax = (subtotal * Decimal("0.0")).quantize(Decimal("0.01"))  # placeholder
     shipping = Decimal("0.00")  # placeholder — flat rate or carrier API in real life
     total = subtotal + tax + shipping
@@ -175,7 +179,7 @@ async def create_order(
                 product_id=product.id,
                 product_name=name,
                 product_slug=product.slug,
-                unit_price=cart_item.unit_price,
+                unit_price=product.price,
                 quantity=cart_item.quantity,
             )
         )
@@ -429,7 +433,7 @@ async def refund_order(
     except payments.PaymentError as exc:
         raise _payment_http_error(exc) from exc
 
-    if payments.field(refund, "status") in {"succeeded", "pending"}:
+    if payments.field(refund, "status") == "succeeded":
         order.amount_refunded += amount
         if order.amount_refunded >= order.total:
             order.status = OrderStatus.REFUNDED

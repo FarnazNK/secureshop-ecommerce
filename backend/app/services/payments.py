@@ -341,9 +341,9 @@ def apply_refund(order: Order, charge: Any) -> str:
     """Mirror Stripe's refunded amount onto the order (absolute value, so
     replays and out-of-order events converge on the same state)."""
     refunded = from_minor_units(int(field(charge, "amount_refunded") or 0))
-    if refunded <= order.amount_refunded and order.status == OrderStatus.REFUNDED:
-        return "already_refunded"
-    order.amount_refunded = refunded
+    if refunded <= order.amount_refunded:
+        return "already_refunded" if order.status == OrderStatus.REFUNDED else "partially_refunded"
+    order.amount_refunded = min(refunded, order.total)
     if field(charge, "refunded") or refunded >= order.total:
         order.status = OrderStatus.REFUNDED
         return "refunded"

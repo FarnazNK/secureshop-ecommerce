@@ -15,6 +15,7 @@ from datetime import UTC, datetime, timedelta
 
 from jwt import InvalidTokenError
 from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
@@ -75,7 +76,11 @@ async def register_user(
         email_verification_expiry=datetime.now(UTC) + timedelta(hours=24),
     )
     db.add(user)
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise AuthError("registration failed", code="email_taken") from exc
     await db.refresh(user)
 
     log.info("auth.register", user_id=str(user.id), email=user.email)
@@ -97,7 +102,7 @@ async def authenticate(
     enforce lockout after threshold reached."""
     email = email.lower().strip()
 
-    user = await db.scalar(select(User).where(User.email == email))
+    user = await db.scalar(select(User).where(User.email == email).with_for_update())
 
     # Run bcrypt even on missing user — constant-time response. Otherwise
     # an attacker could distinguish "user exists, wrong password" from
@@ -184,14 +189,23 @@ async def rotate_refresh_token(
     if not jti or not user_id_str:
         raise AuthError("malformed refresh token", code="invalid_refresh")
 
-    stored = await db.scalar(select(RefreshToken).where(RefreshToken.jti == jti))
-    if stored is None:
+    try:
+        user_id = uuid.UUID(user_id_str)
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise AuthError("malformed refresh token", code="invalid_refresh") from exc
+
+    # Serialize rotations across all refresh tokens belonging to this user.
+    user = await db.scalar(select(User).where(User.id == user_id).with_for_update())
+    if user is None or not user.is_active:
+        raise AuthError("user inactive", code="user_inactive")
+    stored = await db.scalar(select(RefreshToken).where(RefreshToken.jti == jti).with_for_update())
+    if stored is None or stored.user_id != user_id:
         raise AuthError("unknown refresh token", code="invalid_refresh")
 
     if stored.revoked_at is not None:
         # Reuse detected — invalidate everything for this user.
         log.warning("auth.refresh_reuse_detected", user_id=user_id_str, jti=jti)
-        await _revoke_all_for_user(db, uuid.UUID(user_id_str))
+        await _revoke_all_for_user(db, user_id)
         raise AuthError("refresh token reused", code="token_compromised")
 
     if not stored.is_active:
@@ -199,9 +213,6 @@ async def rotate_refresh_token(
 
     # Revoke the old token, mint a new pair.
     stored.revoked_at = datetime.now(UTC)
-    user = await db.get(User, uuid.UUID(user_id_str))
-    if user is None or not user.is_active:
-        raise AuthError("user inactive", code="user_inactive")
 
     access, refresh = await issue_token_pair(db, user)
     return access, refresh, user
@@ -227,7 +238,7 @@ async def logout(db: AsyncSession, refresh_token: str) -> None:
     jti = payload.get("jti")
     if not jti:
         return
-    stored = await db.scalar(select(RefreshToken).where(RefreshToken.jti == jti))
+    stored = await db.scalar(select(RefreshToken).where(RefreshToken.jti == jti).with_for_update())
     if stored is not None and stored.revoked_at is None:
         stored.revoked_at = datetime.now(UTC)
         await db.commit()

@@ -48,7 +48,14 @@ async def get_current_user(
     if not user_id_str:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="malformed token")
 
-    user = await db.get(User, uuid.UUID(user_id_str))
+    try:
+        user_id = uuid.UUID(user_id_str)
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="malformed token"
+        ) from exc
+
+    user = await db.get(User, user_id)
     if user is None or not user.is_active:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
