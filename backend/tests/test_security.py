@@ -91,3 +91,16 @@ class TestSecureTokens:
     def test_secure_tokens_are_unique(self):
         tokens = [generate_secure_token() for _ in range(100)]
         assert len(set(tokens)) == len(tokens)
+
+
+def test_bcrypt_does_not_accept_truncated_passwords():
+    password = "A" * 72
+    hashed = hash_password(password)
+    assert not verify_password(password + "B", hashed)
+    with pytest.raises(ValueError):
+        hash_password("é" * 37)
+
+
+def test_reserved_jwt_claims_cannot_be_overridden():
+    token = create_access_token("user-1", claims={"sub": "other", "type": "refresh"})
+    assert decode_token(token, "access")["sub"] == "user-1"

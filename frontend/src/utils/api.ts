@@ -31,16 +31,30 @@ api.interceptors.request.use(
   (error) => Promise.reject(error),
 );
 
+// Share one refresh request across startup, scheduled refresh and 401 retries.
+let refreshInFlight: ReturnType<typeof api.post> | null = null;
+export function refreshSession() {
+  if (!refreshInFlight) {
+    refreshInFlight = api.post('/auth/refresh', {}).then((response) => {
+      const token = (response.data as { access_token?: string }).access_token;
+      if (!token) throw new Error('Missing access token');
+      setAccessToken(token);
+      return response;
+    }).finally(() => { refreshInFlight = null; });
+  }
+  return refreshInFlight;
+}
+
 api.interceptors.response.use(
   (response) => response,
   async (error: AxiosError) => {
     const originalRequest = error.config as AxiosRequestConfig & { _retry?: boolean };
-    const isRefreshRequest = originalRequest.url?.includes('/auth/refresh');
+    const isAuthRequest = originalRequest?.url?.includes('/auth/');
 
-    if (error.response?.status === 401 && !originalRequest._retry && !isRefreshRequest) {
+    if (error.response?.status === 401 && originalRequest && !originalRequest._retry && !isAuthRequest) {
       originalRequest._retry = true;
       try {
-        const refreshResponse = await api.post('/auth/refresh', {});
+        const refreshResponse = await refreshSession();
         const token = (refreshResponse.data as { access_token?: string }).access_token;
         if (token) {
           setAccessToken(token);
@@ -49,6 +63,7 @@ api.interceptors.response.use(
             Authorization: `Bearer ${token}`,
           };
         }
+        if (!token) throw new Error('Missing access token');
         return api(originalRequest);
       } catch {
         clearAccessToken();

@@ -7,7 +7,7 @@ import {
   useCallback,
 } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { api, clearAccessToken, setAccessToken } from '../utils/api';
+import { api, clearAccessToken, refreshSession, setAccessToken } from '../utils/api';
 
 interface User {
   id: string;
@@ -73,7 +73,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const checkAuth = async () => {
       try {
-        const response = await api.post<TokenResponse>('/auth/refresh', {});
+        const response = await refreshSession();
         setAccessToken(response.data.access_token);
         setUser(mapUser(response.data.user));
       } catch {
@@ -137,7 +137,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     const refreshInterval = setInterval(async () => {
       try {
-        const response = await api.post<TokenResponse>('/auth/refresh', {});
+        const response = await refreshSession();
         setAccessToken(response.data.access_token);
         setUser(mapUser(response.data.user));
       } catch {

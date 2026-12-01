@@ -29,6 +29,8 @@ _pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
 def hash_password(plaintext: str) -> str:
     """Hash a password with bcrypt. Cost factor is configurable in settings."""
+    if len(plaintext.encode("utf-8")) > 72:
+        raise ValueError("password exceeds bcrypt's 72-byte limit")
     settings = get_settings()
     return _pwd_context.hash(plaintext, rounds=settings.BCRYPT_COST)
 
@@ -36,6 +38,8 @@ def hash_password(plaintext: str) -> str:
 def verify_password(plaintext: str, hashed: str) -> bool:
     """Constant-time password verification. Returns False on any error
     (including malformed hashes), never raises."""
+    if len(plaintext.encode("utf-8")) > 72:
+        return False
     try:
         return _pwd_context.verify(plaintext, hashed)
     except (ValueError, TypeError):
@@ -54,12 +58,12 @@ def create_access_token(subject: str, claims: dict[str, Any] | None = None) -> s
     settings = get_settings()
     now = datetime.now(UTC)
     payload: dict[str, Any] = {
+        **(claims or {}),
         "sub": subject,
         "type": "access",
         "iat": now,
         "exp": now + timedelta(minutes=settings.JWT_ACCESS_EXPIRY_MINUTES),
         "jti": secrets.token_urlsafe(16),  # token ID for revocation lists
-        **(claims or {}),
     }
     return jwt.encode(payload, settings.JWT_ACCESS_SECRET, algorithm=settings.JWT_ALGORITHM)
 
@@ -69,12 +73,12 @@ def create_refresh_token(subject: str, claims: dict[str, Any] | None = None) -> 
     settings = get_settings()
     now = datetime.now(UTC)
     payload: dict[str, Any] = {
+        **(claims or {}),
         "sub": subject,
         "type": "refresh",
         "iat": now,
         "exp": now + timedelta(days=settings.JWT_REFRESH_EXPIRY_DAYS),
         "jti": secrets.token_urlsafe(16),
-        **(claims or {}),
     }
     return jwt.encode(payload, settings.JWT_REFRESH_SECRET, algorithm=settings.JWT_ALGORITHM)
 
@@ -87,7 +91,12 @@ def decode_token(token: str, token_type: TokenType) -> dict[str, Any]:
     """
     settings = get_settings()
     secret = settings.JWT_ACCESS_SECRET if token_type == "access" else settings.JWT_REFRESH_SECRET
-    payload = jwt.decode(token, secret, algorithms=[settings.JWT_ALGORITHM])
+    payload = jwt.decode(
+        token,
+        secret,
+        algorithms=[settings.JWT_ALGORITHM],
+        options={"require": ["sub", "type", "iat", "exp", "jti"]},
+    )
     if payload.get("type") != token_type:
         raise InvalidTokenError(
             f"token type mismatch: expected {token_type}, got {payload.get('type')}"

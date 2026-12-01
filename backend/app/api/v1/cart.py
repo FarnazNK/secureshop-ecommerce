@@ -30,8 +30,14 @@ from app.schemas.product import ProductOut
 router = APIRouter()
 
 
+async def _lock_cart_owner(db: AsyncSession, user: User) -> None:
+    """Serialize cart mutations and checkout for one account."""
+    await db.execute(select(User.id).where(User.id == user.id).with_for_update())
+
+
 async def _get_or_create_cart(db: AsyncSession, user: User) -> Cart:
     """Return the user's cart, creating one if it doesn't exist."""
+    await _lock_cart_owner(db, user)
     cart = await db.scalar(
         select(Cart)
         .where(Cart.user_id == user.id)
@@ -43,7 +49,7 @@ async def _get_or_create_cart(db: AsyncSession, user: User) -> Cart:
     if cart is None:
         cart = Cart(user_id=user.id)
         db.add(cart)
-        await db.commit()
+        await db.flush()
         await db.refresh(cart, attribute_names=["items"])
     return cart
 
@@ -74,7 +80,9 @@ async def get_cart(
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> CartOut:
     cart = await _get_or_create_cart(db, user)
-    return _serialize_cart(cart)
+    result = _serialize_cart(cart)
+    await db.commit()
+    return result
 
 
 @router.post("/items", response_model=CartOut, status_code=status.HTTP_201_CREATED)
@@ -100,6 +108,8 @@ async def add_to_cart(
     existing = next((i for i in cart.items if i.product_id == product_id), None)
     if existing is not None:
         new_qty = existing.quantity + payload.quantity
+        if new_qty > 999:
+            raise HTTPException(422, detail="cart quantity cannot exceed 999")
         if new_qty > product.stock_quantity:
             raise HTTPException(409, detail="insufficient stock")
         existing.quantity = new_qty
@@ -131,6 +141,7 @@ async def update_cart_item(
     except ValueError as exc:
         raise HTTPException(400, detail="invalid item_id") from exc
 
+    await _lock_cart_owner(db, user)
     item = await db.scalar(
         select(CartItem).where(CartItem.id == iid).options(selectinload(CartItem.cart))
     )
@@ -138,7 +149,9 @@ async def update_cart_item(
         raise HTTPException(404, detail="cart item not found")
 
     product = await db.get(Product, item.product_id)
-    if product is not None and product.stock_quantity < payload.quantity:
+    if product is None or not product.is_active:
+        raise HTTPException(409, detail="product is no longer available")
+    if product.stock_quantity < payload.quantity:
         raise HTTPException(409, detail="insufficient stock")
 
     item.quantity = payload.quantity
@@ -158,6 +171,7 @@ async def remove_cart_item(
     except ValueError as exc:
         raise HTTPException(400, detail="invalid item_id") from exc
 
+    await _lock_cart_owner(db, user)
     item = await db.scalar(
         select(CartItem).where(CartItem.id == iid).options(selectinload(CartItem.cart))
     )

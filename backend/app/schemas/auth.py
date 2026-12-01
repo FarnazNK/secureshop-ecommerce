@@ -19,6 +19,8 @@ from app.models.user import Role
 # (configurable) and at least one of each character class. Deliberately not
 # overly elaborate; really long passphrases beat short complex ones.
 def _validate_password_strength(v: str) -> str:
+    if len(v.encode("utf-8")) > 72:
+        raise ValueError("password must not exceed 72 UTF-8 bytes")
     settings = get_settings()
     if len(v) < settings.PASSWORD_MIN_LENGTH:
         raise ValueError(f"password must be at least {settings.PASSWORD_MIN_LENGTH} characters")
