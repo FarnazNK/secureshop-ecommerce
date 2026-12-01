@@ -1,4 +1,4 @@
-import axios, { AxiosError, AxiosRequestConfig } from 'axios';
+import axios, { AxiosError, AxiosRequestConfig, AxiosResponse } from 'axios';
 
 const API_BASE_URL = (import.meta.env.VITE_API_URL || '/api/v1').replace(/\/+$/, '');
 let accessToken: string | null = null;
@@ -32,10 +32,15 @@ api.interceptors.request.use(
 );
 
 // Share one refresh request across startup, scheduled refresh and 401 retries.
-let refreshInFlight: ReturnType<typeof api.post> | null = null;
+interface RefreshPayload {
+  access_token: string;
+  token_type: string;
+  user: { id: string; email: string; first_name: string; last_name: string; role: string; email_verified: boolean };
+}
+let refreshInFlight: Promise<AxiosResponse<RefreshPayload>> | null = null;
 export function refreshSession() {
   if (!refreshInFlight) {
-    refreshInFlight = api.post('/auth/refresh', {}).then((response) => {
+    refreshInFlight = api.post<RefreshPayload>('/auth/refresh', {}).then((response) => {
       const token = (response.data as { access_token?: string }).access_token;
       if (!token) throw new Error('Missing access token');
       setAccessToken(token);
