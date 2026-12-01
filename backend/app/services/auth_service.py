@@ -198,9 +198,7 @@ async def rotate_refresh_token(
     user = await db.scalar(select(User).where(User.id == user_id).with_for_update())
     if user is None or not user.is_active:
         raise AuthError("user inactive", code="user_inactive")
-    stored = await db.scalar(
-        select(RefreshToken).where(RefreshToken.jti == jti).with_for_update()
-    )
+    stored = await db.scalar(select(RefreshToken).where(RefreshToken.jti == jti).with_for_update())
     if stored is None or stored.user_id != user_id:
         raise AuthError("unknown refresh token", code="invalid_refresh")
 
@@ -240,9 +238,7 @@ async def logout(db: AsyncSession, refresh_token: str) -> None:
     jti = payload.get("jti")
     if not jti:
         return
-    stored = await db.scalar(
-        select(RefreshToken).where(RefreshToken.jti == jti).with_for_update()
-    )
+    stored = await db.scalar(select(RefreshToken).where(RefreshToken.jti == jti).with_for_update())
     if stored is not None and stored.revoked_at is None:
         stored.revoked_at = datetime.now(UTC)
         await db.commit()
